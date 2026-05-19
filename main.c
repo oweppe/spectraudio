@@ -11,25 +11,84 @@
 #define ALSA_PCM_NEW_HW_PARAMS_API
 #include <alsa/asoundlib.h>
 
-#define WIDTH 1080
-#define HEIGHT 1080
-#define BPP 4
-#define DEPTH 32
+#define CONFIG_FILE "spectraudio.conf"
+#define MAX_LINE 512
 
-#define FAKE_FMIN 50
-#define FAKE_FMAX 20000
-#define FSAMP 22050
+static char device[256] = "pulse:alsa_output.usb-FiiO_DigiHug_USB_Audio-01.analog-stereo.monitor";
 
-#define UVAL8(S16) ((S16/256)+128)
-#define BUF_SIZE 400000
-#define COPY_TRIG (BUF_SIZE - FSAMP)
-#define FFT_SIZE 4096
-#define FFT_SHIFT FFT_SIZE/8
-#define INIT_GAIN 50
-#define INIT_OFFSET 200
+typedef struct {
+    int width;
+    int height;
+    int depth;
+    int fake_fmin;
+    int fake_fmax;
+    int fsamp;
+    int buf_size;
+    int fft_size;
+    int fft_shift;
+    Uint8 init_gain;
+    Uint8 init_offset;
+} config_t;
 
-//static char *device = "pulse:alsa_output.usb-Generic_USB_Audio_201604140001-00.analog-stereo.monitor";
-static char *device = "pulse:alsa_output.usb-FiiO_DigiHug_USB_Audio-01.analog-stereo.monitor";
+static config_t cfg = {
+    1080,
+    1080,
+    32,
+    50,
+    20000,
+    22050,
+    400000,
+    4096,
+    0,
+    50,
+    200
+};
+
+static void trim(char *s)
+{
+    char *e = s + strlen(s) - 1;
+    while (e > s && (*e == ' ' || *e == '\t' || *e == '\r' || *e == '\n'))
+        *e-- = '\0';
+}
+
+static void load_config(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+
+    char line[MAX_LINE];
+    while (fgets(line, sizeof(line), f)) {
+        trim(line);
+        if (line[0] == '#' || line[0] == '\0') continue;
+
+        char key[MAX_LINE], val[MAX_LINE];
+        if (sscanf(line, "%511[^=]=%511s", key, val) != 2) continue;
+
+        trim(key);
+        trim(val);
+
+        if      (strcmp(key, "width")      == 0) cfg.width      = atoi(val);
+        else if (strcmp(key, "height")     == 0) cfg.height     = atoi(val);
+        else if (strcmp(key, "depth")      == 0) cfg.depth      = atoi(val);
+        else if (strcmp(key, "fake_fmin")  == 0) cfg.fake_fmin  = atoi(val);
+        else if (strcmp(key, "fake_fmax")  == 0) cfg.fake_fmax  = atoi(val);
+        else if (strcmp(key, "fsamp")      == 0) cfg.fsamp      = atoi(val);
+        else if (strcmp(key, "buf_size")   == 0) cfg.buf_size   = atoi(val);
+        else if (strcmp(key, "fft_size")   == 0) cfg.fft_size   = atoi(val);
+        else if (strcmp(key, "fft_shift")  == 0) cfg.fft_shift  = atoi(val);
+        else if (strcmp(key, "init_gain")  == 0) cfg.init_gain  = atoi(val);
+        else if (strcmp(key, "init_offset")== 0) cfg.init_offset= atoi(val);
+        else if (strcmp(key, "device")     == 0) {
+            strncpy(device, val, sizeof(device) - 1);
+            device[sizeof(device) - 1] = '\0';
+        }
+    }
+    fclose(f);
+
+    if (cfg.fft_shift <= 0 || cfg.fft_shift > cfg.fft_size) {
+        cfg.fft_shift = cfg.fft_size / 8;
+    }
+}
 
 typedef struct {
     Uint8 gain;
@@ -50,19 +109,23 @@ Uint8 logmag(kiss_fft_cpx value, fftcontext params)
     return 0;
 }
 
-void hann(float *vectorin, float* hannwin, float* vectorout)
+void hann(float *vectorin, float* hannwin, float* vectorout, int fft_size)
 {
-    for(int i=0;i < FFT_SIZE;i++) {
+    for(int i=0;i < fft_size;i++) {
         vectorout[i]=vectorin[i]/2.*hannwin[i];
     }
 }
+
 Uint32 genaudio(float *buffer)
 {
     Uint32 last_cnt = SDL_GetTicks();
-    // Current frequency
-    static Uint16 freq = FAKE_FMIN;
-    // Remainging samples
-    static Uint32 remaining = FSAMP/FAKE_FMIN;
+    static Uint16 freq = 0;
+    static Uint32 remaining = 0;
+
+    if (freq == 0) {
+        freq = cfg.fake_fmin;
+        remaining = cfg.fsamp / cfg.fake_fmin;
+    }
 
     Uint32 current_cnt = SDL_GetTicks();
     Uint32 duration_ms;
@@ -73,13 +136,11 @@ Uint32 genaudio(float *buffer)
         duration_ms = (~0)  - (current_cnt - last_cnt) + 1;
     }
     last_cnt = current_cnt;
-    // Determine number of samples to generate
-    Uint32 nsamples = duration_ms * FSAMP/1000;
+    Uint32 nsamples = duration_ms * cfg.fsamp/1000;
 
-    Uint32 index = 0;
     for(Uint32 index = 0; index < nsamples; index++)
     {
-        if (remaining < (FSAMP / freq) / 2) {
+        if (remaining < (cfg.fsamp / freq) / 2) {
             buffer[index]  = 0.9;
         }
         else {
@@ -88,10 +149,10 @@ Uint32 genaudio(float *buffer)
         remaining--;
         if (remaining == 0) {
             freq++;
-            if (freq == FAKE_FMAX) {
-                freq = FAKE_FMIN;
+            if (freq == cfg.fake_fmax) {
+                freq = cfg.fake_fmin;
             }
-            remaining = FSAMP / freq;
+            remaining = cfg.fsamp / freq;
         }
     }
     return nsamples;
@@ -111,18 +172,14 @@ void setpixel(SDL_Surface *screen, int x, int y, Uint8 r, Uint8 g, Uint8 b)
 void DrawScreen(SDL_Surface* screen, kiss_fft_cpx* column, Uint16* logmap, fftcontext params)
 {
     static int x = 0;
-    int y, ytimesw;
+    int y;
 
     if(SDL_MUSTLOCK(screen)) {
         if(SDL_LockSurface(screen) < 0) return;
     }
 
-    //for(y = 0; y < FFT_SIZE/2; y++ ) {
-    //    ytimesw = (FFT_SIZE/2 - y);
-    //    setpixel(screen, x, ytimesw, logmag(column[y], params), 0, 0);
-    //}
     for(y = 0; y < screen->h; y++ ) {
-        setpixel(screen, x, y, logmag(column[FFT_SIZE/2 - 1 - logmap[y]], params), 0, 0);
+        setpixel(screen, x, y, logmag(column[cfg.fft_size/2 - 1 - logmap[y]], params), 0, 0);
     }
     if (x< screen->w - 1) {
         x++;
@@ -139,22 +196,26 @@ void DrawScreen(SDL_Surface* screen, kiss_fft_cpx* column, Uint16* logmap, fftco
 
 int main(int argc, char* argv[])
 {
+    const char *config_path = CONFIG_FILE;
+    if (argc > 1) {
+        config_path = argv[1];
+    }
+    load_config(config_path);
+
+    int copy_trig = cfg.buf_size - cfg.fsamp;
 
     int quit = 0;
-    int h=0; 
     // SDL Initialization
     SDL_Surface *screen;
     SDL_Event event;
     if (SDL_Init(SDL_INIT_VIDEO) < 0 ) return 1;
-    //if (!(screen = SDL_SetVideoMode(WIDTH, HEIGHT, DEPTH, SDL_FULLSCREEN|SDL_HWSURFACE)))
-    if (!(screen = SDL_SetVideoMode(WIDTH, HEIGHT, DEPTH, SDL_HWSURFACE)))
+    if (!(screen = SDL_SetVideoMode(cfg.width, cfg.height, cfg.depth, SDL_HWSURFACE)))
     {
         SDL_Quit();
         return 1;
     }
 
     // ALSA initialization
-    /* Open PCM device for recording (capture). */
     int dir = 0;
     char *alsabuffer;
     snd_pcm_t *handle;
@@ -164,56 +225,47 @@ int main(int argc, char* argv[])
         fprintf(stderr, "unable to open pcm device: %s\n", snd_strerror(rc));
         exit(1);
     }
-    /* Allocate a hardware parameters object. */
     snd_pcm_hw_params_alloca(&alsaparams);
-    /* Fill it in with default values. */
     snd_pcm_hw_params_any(handle, alsaparams);
-    /* Set the desired hardware parameters. */
-    /* Interleaved mode */
     snd_pcm_hw_params_set_access(handle, alsaparams, SND_PCM_ACCESS_RW_INTERLEAVED);
-    /* Signed 16-bit little-endian format */
     snd_pcm_hw_params_set_format(handle, alsaparams, SND_PCM_FORMAT_S16_LE);
-    /* Two channels (stereo) */
     snd_pcm_hw_params_set_channels(handle, alsaparams, 2);
-    /* 44100 bits/second sampling rate (CD quality) */
-    unsigned int val = FSAMP;
+    unsigned int val = cfg.fsamp;
     snd_pcm_hw_params_set_rate_near(handle, alsaparams, &val, &dir);
-    /* Set period size to NFFT frames. */
-    snd_pcm_uframes_t alsaframes = FFT_SHIFT;
+    snd_pcm_uframes_t alsaframes = cfg.fft_shift;
     snd_pcm_hw_params_set_period_size_near(handle, alsaparams, &alsaframes, &dir);
-    /* Write the parameters to the driver */
     rc = snd_pcm_hw_params(handle, alsaparams);
     if (rc < 0) {
         fprintf(stderr, "unable to set hw parameters: %s\n", snd_strerror(rc));
         exit(1);
     }
-    /* Use a buffer large enough to hold one period */
     snd_pcm_hw_params_get_period_size(alsaparams, &alsaframes, &dir);
-    int alsasize = alsaframes * 4; /* 2 bytes/sample, 2 channels */
+    int alsasize = alsaframes * 4;
     alsabuffer = (char *) malloc(alsasize);
 
     // FFT Initialization
     fftcontext params;
-    params.gain = INIT_GAIN;
-    params.offset = INIT_OFFSET;
+    params.gain = cfg.init_gain;
+    params.offset = cfg.init_offset;
     float *samples_buf;
     float *han_buf;
     kiss_fft_cpx *fft_buf;
+    float *hannwin;
     Uint32 wrcnt = 0;
     Uint32 rdcnt = 0;
-    samples_buf = (float *)malloc(BUF_SIZE*sizeof(kiss_fft_scalar));
-    han_buf = (float *)malloc(FFT_SIZE*sizeof(float));
-    fft_buf = (kiss_fft_cpx *)malloc(FFT_SIZE*sizeof(kiss_fft_cpx));
-    kiss_fftr_cfg mycfg=kiss_fftr_alloc(FFT_SIZE,0,NULL,NULL);
+    samples_buf = (float *)malloc(cfg.buf_size*sizeof(kiss_fft_scalar));
+    han_buf = (float *)malloc(cfg.fft_size*sizeof(float));
+    fft_buf = (kiss_fft_cpx *)malloc(cfg.fft_size*sizeof(kiss_fft_cpx));
+    hannwin = (float *)malloc(cfg.fft_size*sizeof(float));
+    kiss_fftr_cfg mycfg=kiss_fftr_alloc(cfg.fft_size,0,NULL,NULL);
     // preprocess hanning window
-    float hannwin[FFT_SIZE];
-    for(int i=0;i < FFT_SIZE;i++) {
-        hannwin[i]=1.-cos(2.*M_PI*i/(FFT_SIZE-1));
+    for(int i=0;i < cfg.fft_size;i++) {
+        hannwin[i]=1.-cos(2.*M_PI*i/(cfg.fft_size-1));
     }
     // preprocess vertical log mapping
     Uint16 *logmap;
     logmap = (Uint16 *)malloc(screen->h*sizeof(Uint16));
-    const float clogfact = (FFT_SIZE/2 - 1)/log(screen->h);
+    const float clogfact = (cfg.fft_size/2 - 1)/log(screen->h);
     logmap[0] = 0;
     for(int i=1;i <screen->h;i++) {
         logmap[i] = (Uint16)(clogfact*log(i));
@@ -221,7 +273,6 @@ int main(int argc, char* argv[])
     while(!quit) {
         rc = snd_pcm_readi(handle, alsabuffer, alsaframes);
         if (rc == -EPIPE) {
-            /* EPIPE means overrun */
             fprintf(stderr, "overrun occurred\n");
             snd_pcm_prepare(handle);
         } else if (rc < 0) {
@@ -235,10 +286,9 @@ int main(int argc, char* argv[])
             samples_buf[wrcnt + i] = sampbuffer[2*i]/65536. + sampbuffer[2*i+1]/65536.;
         }
          wrcnt += alsaframes;
-         //wrcnt += genaudio(&samples_buf[wrcnt]);
          // manage buffer
-         if (wrcnt > COPY_TRIG) {
-             if(wrcnt - rdcnt > BUF_SIZE/2) {
+         if (wrcnt > copy_trig) {
+             if(wrcnt - rdcnt > cfg.buf_size/2) {
                  printf("Abort, overflow\n");
                  return 0;
              }
@@ -248,12 +298,12 @@ int main(int argc, char* argv[])
              rdcnt = 0;
              printf("to %d %d \n", wrcnt, rdcnt);
          }
-         if (wrcnt - rdcnt >= FFT_SIZE) {
+         if (wrcnt - rdcnt >= cfg.fft_size) {
             // perform FFT
-            hann(&samples_buf[rdcnt], &hannwin[0], han_buf);
+            hann(&samples_buf[rdcnt], hannwin, han_buf, cfg.fft_size);
             kiss_fftr(mycfg, han_buf, fft_buf);
             DrawScreen(screen, fft_buf, logmap, params);
-            rdcnt += FFT_SHIFT;
+            rdcnt += cfg.fft_shift;
          }
 
          while(SDL_PollEvent(&event)) {
@@ -280,6 +330,7 @@ int main(int argc, char* argv[])
     snd_pcm_drain(handle);
     snd_pcm_close(handle);
     free(logmap);
+    free(hannwin);
     free(alsabuffer);
     free(samples_buf);
     free(han_buf);
