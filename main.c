@@ -194,7 +194,7 @@ void DrawScreen(SDL_Surface* screen, kiss_fft_cpx* column, Uint16* logmap, fftco
 }
 
 
-static void parse_args(int argc, char* argv[])
+static void parse_args(const char *progname, int argc, char* argv[])
 {
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
@@ -238,7 +238,7 @@ static void parse_args(int argc, char* argv[])
                    "  --init_offset N   Initial offset (default: %d)\n"
                    "  --device TEXT   ALSA capture device (default: %s)\n"
                    "  --help          Show this help message\n",
-                   argv[0],
+                   progname,
                    1080, 1080, 32,
                    22050, 400000,
                    4096, 0,
@@ -264,7 +264,7 @@ int main(int argc, char* argv[])
 
     /* Re-parse argv, skipping the config file argument */
     int arg_start = (argc > 1 && argv[1][0] != '-') ? 2 : 1;
-    parse_args(argc - arg_start, argv + arg_start);
+    parse_args(argv[0], argc - arg_start, argv + arg_start);
 
     int copy_trig = cfg.buf_size - cfg.fsamp;
 
