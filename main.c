@@ -194,6 +194,66 @@ void DrawScreen(SDL_Surface* screen, kiss_fft_cpx* column, Uint16* logmap, fftco
 }
 
 
+static void parse_args(int argc, char* argv[])
+{
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
+            cfg.width = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
+            cfg.height = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) {
+            cfg.depth = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--fake_fmin") == 0 && i + 1 < argc) {
+            cfg.fake_fmin = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--fake_fmax") == 0 && i + 1 < argc) {
+            cfg.fake_fmax = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--fsamp") == 0 && i + 1 < argc) {
+            cfg.fsamp = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--buf_size") == 0 && i + 1 < argc) {
+            cfg.buf_size = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--fft_size") == 0 && i + 1 < argc) {
+            cfg.fft_size = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--fft_shift") == 0 && i + 1 < argc) {
+            cfg.fft_shift = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--init_gain") == 0 && i + 1 < argc) {
+            cfg.init_gain = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--init_offset") == 0 && i + 1 < argc) {
+            cfg.init_offset = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
+            strncpy(device, argv[++i], sizeof(device) - 1);
+            device[sizeof(device) - 1] = '\0';
+        } else if (strcmp(argv[i], "--help") == 0) {
+            printf("Usage: %s [config_file] [options]\n\n"
+                   "Options (override config file defaults):\n"
+                   "  --width N       Window width (default: %d)\n"
+                   "  --height N      Window height (default: %d)\n"
+                   "  --depth N       Color depth (default: %d)\n"
+                   "  --fsamp N       Sample rate (default: %d)\n"
+                   "  --buf_size N    Buffer size in samples (default: %d)\n"
+                   "  --fft_size N    FFT size (default: %d)\n"
+                   "  --fft_shift N   FFT hop size (default: %d)\n"
+                   "  --fake_fmin N   Fake audio min frequency (default: %d)\n"
+                   "  --fake_fmax N   Fake audio max frequency (default: %d)\n"
+                   "  --init_gain N   Initial gain (default: %d)\n"
+                   "  --init_offset N   Initial offset (default: %d)\n"
+                   "  --device TEXT   ALSA capture device (default: %s)\n"
+                   "  --help          Show this help message\n",
+                   argv[0],
+                   1080, 1080, 32,
+                   22050, 400000,
+                   4096, 0,
+                   50, 20000,
+                   50, 200,
+                   device);
+            exit(0);
+        }
+    }
+
+    if (cfg.fft_shift <= 0 || cfg.fft_shift > cfg.fft_size) {
+        cfg.fft_shift = cfg.fft_size / 8;
+    }
+}
+
 int main(int argc, char* argv[])
 {
     const char *config_path = CONFIG_FILE;
@@ -201,6 +261,10 @@ int main(int argc, char* argv[])
         config_path = argv[1];
     }
     load_config(config_path);
+
+    /* Re-parse argv, skipping the config file argument */
+    int arg_start = (argc > 1 && argv[1][0] != '-') ? 2 : 1;
+    parse_args(argc - arg_start, argv + arg_start);
 
     int copy_trig = cfg.buf_size - cfg.fsamp;
 
