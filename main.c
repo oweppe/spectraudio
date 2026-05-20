@@ -14,7 +14,7 @@
 #define CONFIG_FILE "spectraudio.conf"
 #define MAX_LINE 512
 
-static char device[256] = "pulse:alsa_output.usb-FiiO_DigiHug_USB_Audio-01.analog-stereo.monitor";
+static char device[256] = "None";
 
 typedef struct {
     int width;
@@ -194,10 +194,54 @@ void DrawScreen(SDL_Surface* screen, kiss_fft_cpx* column, Uint16* logmap, fftco
 }
 
 
+static void list_devices(void)
+{
+    int card;
+    int rc;
+
+    printf("Available capture devices:\n\n");
+
+    card = -1;
+    while ((rc = snd_card_next(&card)) >= 0 && card >= 0) {
+        char *name;
+        char **hints;
+
+        rc = snd_card_get_name(card, &name);
+        if (rc < 0) name = "(unknown)";
+
+        rc = snd_device_name_hint(card, "pcm", (void ***)&hints);
+        if (rc >= 0 && hints) {
+            char **h = hints;
+            while (*h) {
+                char *dname = snd_device_name_get_hint(*h, "NAME");
+                char *desc = snd_device_name_get_hint(*h, "DESC");
+                char *type = snd_device_name_get_hint(*h, "TYPE");
+
+                if (dname && type && strcmp(type, "hw") == 0) {
+                    printf("  %-40s", dname);
+                    if (desc) printf(" (%s)", desc);
+                    printf("\n");
+                }
+                free(dname);
+                free(desc);
+                h++;
+            }
+            snd_device_name_free_hint((void **)hints);
+        }
+    }
+
+    printf("\nUse --device <name> to select a device.\n");
+    printf("Use --device None to use the built-in fake audio generator.\n");
+}
+
 static void parse_args(const char *progname, int argc, char* argv[])
 {
+    int list_dev = 0;
+
     for (int i = 0; i < argc; i++) {
-        if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--list-dev") == 0) {
+            list_dev = 1;
+        } else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
             cfg.width = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
             cfg.height = atoi(argv[++i]);
@@ -225,19 +269,20 @@ static void parse_args(const char *progname, int argc, char* argv[])
         } else if (strcmp(argv[i], "--help") == 0) {
             printf("Usage: %s [config_file] [options]\n\n"
                    "Options (override config file defaults):\n"
-                   "  --width N       Window width (default: %d)\n"
-                   "  --height N      Window height (default: %d)\n"
-                   "  --depth N       Color depth (default: %d)\n"
-                   "  --fsamp N       Sample rate (default: %d)\n"
-                   "  --buf_size N    Buffer size in samples (default: %d)\n"
-                   "  --fft_size N    FFT size (default: %d)\n"
-                   "  --fft_shift N   FFT hop size (default: %d)\n"
-                   "  --fake_fmin N   Fake audio min frequency (default: %d)\n"
-                   "  --fake_fmax N   Fake audio max frequency (default: %d)\n"
-                   "  --init_gain N   Initial gain (default: %d)\n"
+                   "  --list-dev        List available capture devices\n"
+                   "  --width N         Window width (default: %d)\n"
+                   "  --height N        Window height (default: %d)\n"
+                   "  --depth N         Color depth (default: %d)\n"
+                   "  --fsamp N         Sample rate (default: %d)\n"
+                   "  --buf_size N      Buffer size in samples (default: %d)\n"
+                   "  --fft_size N      FFT size (default: %d)\n"
+                   "  --fft_shift N     FFT hop size (default: %d)\n"
+                   "  --fake_fmin N     Fake audio min frequency (default: %d)\n"
+                   "  --fake_fmax N     Fake audio max frequency (default: %d)\n"
+                   "  --init_gain N     Initial gain (default: %d)\n"
                    "  --init_offset N   Initial offset (default: %d)\n"
-                   "  --device TEXT   ALSA capture device (default: %s)\n"
-                   "  --help          Show this help message\n",
+                   "  --device TEXT     ALSA capture device (default: %s)\n"
+                   "  --help            Show this help message\n",
                    progname,
                    1080, 1080, 32,
                    22050, 400000,
@@ -247,6 +292,11 @@ static void parse_args(const char *progname, int argc, char* argv[])
                    device);
             exit(0);
         }
+    }
+
+    if (list_dev) {
+        list_devices();
+        exit(0);
     }
 
     if (cfg.fft_shift <= 0 || cfg.fft_shift > cfg.fft_size) {
@@ -266,6 +316,7 @@ int main(int argc, char* argv[])
     int arg_start = (argc > 1 && argv[1][0] != '-') ? 2 : 1;
     parse_args(argv[0], argc - arg_start, argv + arg_start);
 
+    int use_fake = (strcmp(device, "None") == 0);
     int copy_trig = cfg.buf_size - cfg.fsamp;
 
     int quit = 0;
@@ -281,31 +332,39 @@ int main(int argc, char* argv[])
 
     // ALSA initialization
     int dir = 0;
-    char *alsabuffer;
-    snd_pcm_t *handle;
-    snd_pcm_hw_params_t *alsaparams;
-    int rc = snd_pcm_open(&handle, device, SND_PCM_STREAM_CAPTURE, 0);
-    if (rc < 0) {
-        fprintf(stderr, "unable to open pcm device: %s\n", snd_strerror(rc));
-        exit(1);
+    char *alsabuffer = NULL;
+    snd_pcm_t *handle = NULL;
+    snd_pcm_hw_params_t *alsaparams = NULL;
+    snd_pcm_uframes_t alsaframes = 0;
+    int alsasize = 0;
+
+    if (!use_fake) {
+        int rc = snd_pcm_open(&handle, device, SND_PCM_STREAM_CAPTURE, 0);
+       if (rc < 0) {
+            fprintf(stderr, "unable to open pcm device '%s': %s\n", device, snd_strerror(rc));
+            list_devices();
+            exit(1);
+        }
+        snd_pcm_hw_params_alloca(&alsaparams);
+        snd_pcm_hw_params_any(handle, alsaparams);
+        snd_pcm_hw_params_set_access(handle, alsaparams, SND_PCM_ACCESS_RW_INTERLEAVED);
+        snd_pcm_hw_params_set_format(handle, alsaparams, SND_PCM_FORMAT_S16_LE);
+        snd_pcm_hw_params_set_channels(handle, alsaparams, 2);
+        unsigned int val = cfg.fsamp;
+        snd_pcm_hw_params_set_rate_near(handle, alsaparams, &val, &dir);
+        alsaframes = cfg.fft_shift;
+        snd_pcm_hw_params_set_period_size_near(handle, alsaparams, &alsaframes, &dir);
+        rc = snd_pcm_hw_params(handle, alsaparams);
+        if (rc < 0) {
+            fprintf(stderr, "unable to set hw parameters: %s\n", snd_strerror(rc));
+            list_devices();
+            snd_pcm_close(handle);
+            exit(1);
+        }
+        snd_pcm_hw_params_get_period_size(alsaparams, &alsaframes, &dir);
+        alsasize = alsaframes * 4;
+        alsabuffer = (char *) malloc(alsasize);
     }
-    snd_pcm_hw_params_alloca(&alsaparams);
-    snd_pcm_hw_params_any(handle, alsaparams);
-    snd_pcm_hw_params_set_access(handle, alsaparams, SND_PCM_ACCESS_RW_INTERLEAVED);
-    snd_pcm_hw_params_set_format(handle, alsaparams, SND_PCM_FORMAT_S16_LE);
-    snd_pcm_hw_params_set_channels(handle, alsaparams, 2);
-    unsigned int val = cfg.fsamp;
-    snd_pcm_hw_params_set_rate_near(handle, alsaparams, &val, &dir);
-    snd_pcm_uframes_t alsaframes = cfg.fft_shift;
-    snd_pcm_hw_params_set_period_size_near(handle, alsaparams, &alsaframes, &dir);
-    rc = snd_pcm_hw_params(handle, alsaparams);
-    if (rc < 0) {
-        fprintf(stderr, "unable to set hw parameters: %s\n", snd_strerror(rc));
-        exit(1);
-    }
-    snd_pcm_hw_params_get_period_size(alsaparams, &alsaframes, &dir);
-    int alsasize = alsaframes * 4;
-    alsabuffer = (char *) malloc(alsasize);
 
     // FFT Initialization
     fftcontext params;
@@ -335,21 +394,26 @@ int main(int argc, char* argv[])
         logmap[i] = (Uint16)(clogfact*log(i));
     }
     while(!quit) {
-        rc = snd_pcm_readi(handle, alsabuffer, alsaframes);
-        if (rc == -EPIPE) {
-            fprintf(stderr, "overrun occurred\n");
-            snd_pcm_prepare(handle);
-        } else if (rc < 0) {
-            fprintf(stderr, "error from read: %s\n", snd_strerror(rc));
-        } else if (rc != (int)alsaframes) {
-            fprintf(stderr, "short read, read %d alsaframes\n", rc);
+        if (use_fake) {
+            Uint32 ns = genaudio(&samples_buf[wrcnt]);
+            wrcnt += ns;
+        } else {
+            int rc = snd_pcm_readi(handle, alsabuffer, alsaframes);
+            if (rc == -EPIPE) {
+                fprintf(stderr, "overrun occurred\n");
+                snd_pcm_prepare(handle);
+            } else if (rc < 0) {
+                fprintf(stderr, "error from read: %s\n", snd_strerror(rc));
+            } else if (rc != (int)alsaframes) {
+                fprintf(stderr, "short read, read %d alsaframes\n", rc);
+            }
+            // recopy to float
+            for (int i=0;i<alsasize/2;i++) {
+                Sint16* sampbuffer = (Sint16 *)alsabuffer;
+                samples_buf[wrcnt + i] = sampbuffer[2*i]/65536. + sampbuffer[2*i+1]/65536.;
+            }
+             wrcnt += alsaframes;
         }
-        // recopy to float
-        for (int i=0;i<alsasize/2;i++) {
-            Sint16* sampbuffer = (Sint16 *)alsabuffer;
-            samples_buf[wrcnt + i] = sampbuffer[2*i]/65536. + sampbuffer[2*i+1]/65536.;
-        }
-         wrcnt += alsaframes;
          // manage buffer
          if (wrcnt > copy_trig) {
              if(wrcnt - rdcnt > cfg.buf_size/2) {
@@ -373,8 +437,8 @@ int main(int argc, char* argv[])
          while(SDL_PollEvent(&event)) {
               switch (event.type) {
                   case SDL_QUIT:
-	              quit = 1;
-	              break;
+	                  quit = 1;
+	                  break;
                   case SDL_KEYDOWN: {
                       const Uint8 *state = SDL_GetKeyState(NULL);
                       if (state[SDLK_DOWN]) params.gain -= 1;
@@ -391,8 +455,10 @@ int main(int argc, char* argv[])
 
     SDL_Quit();
   
-    snd_pcm_drain(handle);
-    snd_pcm_close(handle);
+    if (!use_fake) {
+        snd_pcm_drain(handle);
+        snd_pcm_close(handle);
+    }
     free(logmap);
     free(hannwin);
     free(alsabuffer);
