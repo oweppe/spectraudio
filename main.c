@@ -291,6 +291,32 @@ static void parse_args(const char *progname, int argc, char* argv[])
                    50, 200,
                    device);
             exit(0);
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "Error: unknown option '%s'\n\n", argv[i]);
+            printf("Usage: %s [config_file] [options]\n\n"
+                   "Options (override config file defaults):\n"
+                   "  --list-dev        List available capture devices\n"
+                   "  --width N         Window width (default: %d)\n"
+                   "  --height N        Window height (default: %d)\n"
+                   "  --depth N         Color depth (default: %d)\n"
+                   "  --fsamp N         Sample rate (default: %d)\n"
+                   "  --buf_size N      Buffer size in samples (default: %d)\n"
+                   "  --fft_size N      FFT size (default: %d)\n"
+                   "  --fft_shift N     FFT hop size (default: %d)\n"
+                   "  --fake_fmin N     Fake audio min frequency (default: %d)\n"
+                   "  --fake_fmax N     Fake audio max frequency (default: %d)\n"
+                   "  --init_gain N     Initial gain (default: %d)\n"
+                   "  --init_offset N   Initial offset (default: %d)\n"
+                   "  --device TEXT     ALSA capture device (default: %s)\n"
+                   "  --help            Show this help message\n",
+                   progname,
+                   1080, 1080, 32,
+                   22050, 400000,
+                   4096, 0,
+                   50, 20000,
+                   50, 200,
+                   device);
+            exit(1);
         }
     }
 
