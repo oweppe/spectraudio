@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
+#include <math.h>
 
 /* Use the newer ALSA API */
 #define ALSA_PCM_NEW_HW_PARAMS_API
@@ -28,6 +29,8 @@ typedef struct {
     int fft_shift;
     Uint8 init_gain;
     Uint8 init_offset;
+    int autogain_window;
+    int autogain_convergence;
 } config_t;
 
 static config_t cfg = {
@@ -41,7 +44,9 @@ static config_t cfg = {
     4096,
     0,
     50,
-    200
+    200,
+    256,
+    100
 };
 
 static void trim(char *s)
@@ -78,6 +83,8 @@ static void load_config(const char *path)
         else if (strcmp(key, "fft_shift")  == 0) cfg.fft_shift  = atoi(val);
         else if (strcmp(key, "init_gain")  == 0) cfg.init_gain  = atoi(val);
         else if (strcmp(key, "init_offset")== 0) cfg.init_offset= atoi(val);
+        else if (strcmp(key, "autogain_window") == 0) cfg.autogain_window = atoi(val);
+        else if (strcmp(key, "autogain_convergence") == 0) cfg.autogain_convergence = atoi(val);
         else if (strcmp(key, "device")     == 0) {
             strncpy(device, val, sizeof(device) - 1);
             device[sizeof(device) - 1] = '\0';
@@ -169,18 +176,65 @@ void setpixel(SDL_Surface *screen, int x, int y, Uint8 r, Uint8 g, Uint8 b)
     *pixmem32 = colour;
 }
 
-void DrawScreen(SDL_Surface* screen, kiss_fft_cpx* column, Uint16* logmap, fftcontext params)
+void DrawScreen(SDL_Surface* screen, kiss_fft_cpx* column, Uint16* logmap, fftcontext *params)
 {
     static int x = 0;
     int y;
+    static float mag_window[1024];
+    static int window_idx = 0;
+    static int window_full = 0;
+    static int fill_count = 0;
+    static float mean = 0;
+    static float stddev = 0;
 
     if(SDL_MUSTLOCK(screen)) {
         if(SDL_LockSurface(screen) < 0) return;
     }
 
     for(y = 0; y < screen->h; y++ ) {
-        setpixel(screen, x, y, logmag(column[cfg.fft_size/2 - 1 - logmap[y]], params), 0, 0);
+        Uint8 mag = logmag(column[cfg.fft_size/2 - 1 - logmap[y]], *params);
+        setpixel(screen, x, y, mag, 0, 0);
+
+        mag_window[window_idx] = (float)mag;
+        window_idx = (window_idx + 1) % cfg.autogain_window;
+        if (fill_count < cfg.autogain_window) fill_count++;
+        if (fill_count == cfg.autogain_window) window_full = 1;
     }
+
+    if (window_full) {
+        float sum = 0;
+        for (int i = 0; i < cfg.autogain_window; i++) {
+            sum += mag_window[i];
+        }
+        mean = sum / cfg.autogain_window;
+
+        float sumsq = 0;
+        for (int i = 0; i < cfg.autogain_window; i++) {
+            float diff = mag_window[i] - mean;
+            sumsq += diff * diff;
+        }
+        stddev = sqrtf(sumsq / cfg.autogain_window);
+
+        float target_mean = 128.0f;
+        float target_stddev = 64.0f;
+
+        if (cfg.autogain_convergence > 0 && mean > 0.01f) {
+            float factor = (float)cfg.autogain_convergence / 100.0f;
+            float target_gain = params->gain * (target_mean / mean);
+            int new_gain = (int)(params->gain + (target_gain - params->gain) * factor);
+            if (new_gain < 1) new_gain = 1;
+            if (new_gain > 255) new_gain = 255;
+            params->gain = (Uint8)new_gain;
+
+            int target_offset = (int)(target_mean - mean * params->gain);
+            int current_offset = params->offset;
+            int new_offset = (int)(current_offset + (target_offset - current_offset) * factor);
+            if (new_offset < 0) new_offset = 0;
+            if (new_offset > 255) new_offset = 255;
+            params->offset = (Uint8)new_offset;
+        }
+    }
+
     if (x< screen->w - 1) {
         x++;
     }
@@ -210,6 +264,8 @@ static void print_help(const char *progname, const char *device)
            "  --fake_fmax N     Fake audio max frequency (default: %d)\n"
            "  --init_gain N     Initial gain (default: %d)\n"
            "  --init_offset N   Initial offset (default: %d)\n"
+          "  --autogain-window N          Sliding window size for autogain (default: %d)\n"
+           "  --autogain-convergence N     Convergence factor 0-100 (default: %d)\n"
            "  --device TEXT     ALSA capture device (default: %s)\n"
            "  --help            Show this help message\n\n"
            "Keyboard Actions:\n"
@@ -221,7 +277,7 @@ static void print_help(const char *progname, const char *device)
            22050, 400000,
            4096, 0,
            50, 20000,
-           50, 200,
+           50, 200, 256, 100,
            device);
 }
 
@@ -294,6 +350,10 @@ static void parse_args(const char *progname, int argc, char* argv[])
             cfg.init_gain = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--init_offset") == 0 && i + 1 < argc) {
             cfg.init_offset = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--autogain-window") == 0 && i + 1 < argc) {
+            cfg.autogain_window = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--autogain-convergence") == 0 && i + 1 < argc) {
+            cfg.autogain_convergence = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
             strncpy(device, argv[++i], sizeof(device) - 1);
             device[sizeof(device) - 1] = '\0';
@@ -443,7 +503,7 @@ int main(int argc, char* argv[])
             // perform FFT
             hann(&samples_buf[rdcnt], hannwin, han_buf, cfg.fft_size);
             kiss_fftr(mycfg, han_buf, fft_buf);
-            DrawScreen(screen, fft_buf, logmap, params);
+            DrawScreen(screen, fft_buf, logmap, &params);
             rdcnt += cfg.fft_shift;
          }
 
