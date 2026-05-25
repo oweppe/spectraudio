@@ -282,14 +282,18 @@ static void parse_args(const char *progname, int argc, char* argv[])
                    "  --init_gain N     Initial gain (default: %d)\n"
                    "  --init_offset N   Initial offset (default: %d)\n"
                    "  --device TEXT     ALSA capture device (default: %s)\n"
-                   "  --help            Show this help message\n",
-                   progname,
-                   1080, 1080, 32,
-                   22050, 400000,
-                   4096, 0,
-                   50, 20000,
-                   50, 200,
-                   device);
+                    "  --help            Show this help message\n\n"
+                    "Keyboard Actions:\n"
+                    "  Up/Down   Increase/decrease gain\n"
+                    "  Left/Right  Increase/decrease frequency offset\n"
+                    "  Escape    Quit\n",
+                    progname,
+                    1080, 1080, 32,
+                    22050, 400000,
+                    4096, 0,
+                    50, 20000,
+                    50, 200,
+                    device);
             exit(0);
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "Error: unknown option '%s'\n\n", argv[i]);
@@ -307,15 +311,19 @@ static void parse_args(const char *progname, int argc, char* argv[])
                    "  --fake_fmax N     Fake audio max frequency (default: %d)\n"
                    "  --init_gain N     Initial gain (default: %d)\n"
                    "  --init_offset N   Initial offset (default: %d)\n"
-                   "  --device TEXT     ALSA capture device (default: %s)\n"
-                   "  --help            Show this help message\n",
-                   progname,
-                   1080, 1080, 32,
-                   22050, 400000,
-                   4096, 0,
-                   50, 20000,
-                   50, 200,
-                   device);
+                  "  --device TEXT     ALSA capture device (default: %s)\n"
+                    "  --help            Show this help message\n\n"
+                    "Keyboard Actions:\n"
+                    "  Up/Down   Increase/decrease gain\n"
+                    "  Left/Right  Increase/decrease frequency offset\n"
+                    "  Escape    Quit\n",
+                    progname,
+                    1080, 1080, 32,
+                    22050, 400000,
+                    4096, 0,
+                    50, 20000,
+                    50, 200,
+                    device);
             exit(1);
         }
     }
